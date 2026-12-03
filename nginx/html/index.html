@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Skracacz Linków + QR | Docker Lab 9-10</title>
+    <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>Skracacz Linków</h1>
+        </header>
+
+        <section class="card form-card">
+            <form id="shorten-form">
+                <div class="form-group">
+                    <label for="original-url">Docelowy adres URL *</label>
+                    <input type="url" id="original-url" placeholder="https://www.pk.edu.pl" required>
+                </div>
+
+                <div class="form-group">
+                    <label for="custom-alias">Własny alias (opcjonalnie, 3–30 znaków: litery, cyfry, - oraz _)</label>
+                    <div class="alias-input-wrapper">
+                        <span id="base-url-prefix">http://localhost:8080/</span>
+                        <input type="text" id="custom-alias" placeholder="np. projekt-pk" pattern="[a-zA-Z0-9_-]{3,30}">
+                    </div>
+                </div>
+
+                <button type="submit" class="btn-primary">Skróć link i wygeneruj QR</button>
+            </form>
+            <div id="message" class="message hidden"></div>
+        </section>
+
+        <section class="card">
+            <div class="list-header">
+                <h2>Utworzone linki</h2>
+                <button id="refresh-btn" class="btn-secondary">Odśwież statystyki</button>
+            </div>
+            <div class="table-wrapper">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Skrócony link</th>
+                            <th>Oryginalny URL</th>
+                            <th>Kliknięcia</th>
+                            <th>Kod QR</th>
+                            <th>Akcje</th>
+                        </tr>
+                    </thead>
+                    <tbody id="links-table-body">
+                        <tr>
+                            <td colspan="5" class="empty-state">Ładowanie danych...</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    </div>
+
+    <!-- Modal podglądu kodu QR -->
+    <div id="qr-modal" class="modal hidden">
+        <div class="modal-content">
+            <span id="close-modal" class="close-btn">&times;</span>
+            <h3>Kod QR dla linku</h3>
+            <p id="modal-short-url" class="modal-url"></p>
+            <img id="modal-qr-img" src="" alt="Kod QR">
+            <a id="download-qr-btn" href="" download="qrcode.png" class="btn-primary">Pobierz PNG</a>
+        </div>
+    </div>
+
+    <script>
+        const baseUrl = window.location.origin;
+        document.getElementById('base-url-prefix').textContent = baseUrl + '/';
+
+        const form = document.getElementById('shorten-form');
+        const messageBox = document.getElementById('message');
+        const tableBody = document.getElementById('links-table-body');
+        const modal = document.getElementById('qr-modal');
+
+        function showMessage(text, isError = false) {
+            messageBox.textContent = text;
+            messageBox.className = 'message ' + (isError ? 'error' : 'success');
+        }
+
+        async function loadLinks() {
+            try {
+                const res = await fetch('/api/links');
+                const links = await res.json();
+
+                if (links.length === 0) {
+                    tableBody.innerHTML = '<tr><td colspan="5" class="empty-state">Brak skróconych linków. Dodaj pierwszy powyżej!</td></tr>';
+                    return;
+                }
+
+                tableBody.innerHTML = links.map(link => {
+                    const fullShortUrl = `${baseUrl}/${link.alias}`;
+                    const qrUrl = `/api/qr/${link.alias}`;
+                    return `
+                        <tr>
+                            <td>
+                                <a href="${fullShortUrl}" target="_blank" class="short-link">${fullShortUrl}</a>
+                            </td>
+                            <td class="original-url" title="${link.original_url}">${link.original_url}</td>
+                            <td><span class="badge">${link.clicks}</span></td>
+                            <td>
+                                <button class="btn-qr" onclick="openQrModal('${link.alias}')">Pokaż QR</button>
+                            </td>
+                            <td>
+                                <button class="btn-copy" onclick="copyToClipboard('${fullShortUrl}')">Kopiuj</button>
+                                <button class="btn-delete" onclick="deleteLink('${link.alias}')">Usuń</button>
+                            </td>
+                        </tr>
+                    `;
+                }).join('');
+            } catch (err) {
+                tableBody.innerHTML = '<tr><td colspan="5" class="empty-state">Błąd połączenia z API.</td></tr>';
+            }
+        }
+
+        form.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const originalUrl = document.getElementById('original-url').value.trim();
+            const customAlias = document.getElementById('custom-alias').value.trim();
+
+            try {
+                const res = await fetch('/api/shorten', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        original_url: originalUrl,
+                        custom_alias: customAlias || null
+                    })
+                });
+
+                const data = await res.json();
+                if (!res.ok) {
+                    showMessage(data.detail || 'Wystąpił błąd.', true);
+                    return;
+                }
+
+                showMessage(`Utworzono skrócony link: ${baseUrl}/${data.alias}`);
+                form.reset();
+                loadLinks();
+            } catch (err) {
+                showMessage('Błąd komunikacji z serwerem.', true);
+            }
+        });
+
+        async function deleteLink(alias) {
+            if (!confirm(`Usunąć link /${alias}?`)) return;
+            await fetch(`/api/links/${alias}`, { method: 'DELETE' });
+            loadLinks();
+        }
+
+        function copyToClipboard(text) {
+            navigator.clipboard.writeText(text);
+            showMessage(`Skopiowano do schowka: ${text}`);
+        }
+
+        function openQrModal(alias) {
+            const fullShortUrl = `${baseUrl}/${alias}`;
+            const qrUrl = `/api/qr/${alias}`;
+            document.getElementById('modal-short-url').textContent = fullShortUrl;
+            document.getElementById('modal-qr-img').src = qrUrl;
+            const dlBtn = document.getElementById('download-qr-btn');
+            dlBtn.href = qrUrl;
+            dlBtn.download = `qr-${alias}.png`;
+            modal.classList.remove('hidden');
+        }
+
+        document.getElementById('close-modal').onclick = () => modal.classList.add('hidden');
+        window.onclick = (e) => { if (e.target === modal) modal.classList.add('hidden'); };
+        document.getElementById('refresh-btn').onclick = loadLinks;
+
+        loadLinks();
+    </script>
+</body>
+</html>
